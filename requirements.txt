@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+python-multipart
+joblib
+scikit-learn
+numpy
+pillow
+requests
+ai-edge-litert

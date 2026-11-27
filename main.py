@@ -1,17 +1,17 @@
 import io
 import os
 import json
+import base64
 import joblib
 import requests
 import numpy as np
 from PIL import Image
 from ai_edge_litert.interpreter import Interpreter
-from google import genai
 from fastapi import FastAPI, File, UploadFile, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="CROPSURE AI - Punjab Smart Farming API", version="2.0")
+app = FastAPI(title="CROPSURE AI - Punjab Smart Farming API", version="2.1")
 
 app.add_middleware(
     CORSMiddleware,
@@ -21,6 +21,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# 1. Load All 4 Trained Models
 crop_model = joblib.load("crop_model.pkl")["model"]
 
 fert_bundle = joblib.load("fertilizer_model.pkl")
@@ -39,9 +40,7 @@ output_details = interpreter.get_output_details()
 with open("disease_labels.json", "r") as f:
     disease_labels = json.load(f)
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-gemini_client = genai.Client(api_key=GEMINI_API_KE) if GEMINI_API_KEY else None
-
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 WEATHER_API_KEY = os.getenv("WEATHER_API_KEY", "")
 
 def get_weather(city: str):
@@ -57,9 +56,10 @@ def home():
     return {
         "status": "CROPSURE AI Punjab Live & Running!",
         "models_loaded": 4,
-        "hybrid_vision_active": bool(gemini_client)
+        "hybrid_vision_active": bool(GEMINI_API_KEY)
     }
 
+# --- 1. CROP RECOMMENDATION ---
 class CropInput(BaseModel):
     N: float
     P: float
@@ -81,6 +81,7 @@ def recommend_crop(data: CropInput):
         "weather_used": {"city": data.city, "temperature": temp, "humidity": hum, "condition": condition}
     }
 
+# --- 2. FERTILIZER RECOMMENDATION ---
 class FertilizerInput(BaseModel):
     temperature: float
     humidity: float
@@ -101,6 +102,7 @@ def recommend_fertilizer(data: FertilizerInput):
     pred_idx = fert_model.predict([[data.temperature, data.humidity, data.moisture, soil_enc, crop_enc, data.nitrogen, data.potassium, data.phosphorous]])
     return {"recommended_fertilizer": str(le_fert.inverse_transform([pred_idx]))}
 
+# --- 3. PUNJAB CROP YIELD PREDICTION ---
 class YieldInput(BaseModel):
     crop: str
     season: str
@@ -124,11 +126,13 @@ def predict_yield(data: YieldInput):
         "unit": "tonnes"
     }
 
+# --- 4. HYBRID LEAF & PLANT DISEASE DETECTION (TFLite + Gemini REST API) ---
 @app.post("/detect-disease")
 async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(...)):
     image_bytes = await file.read()
     pil_image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
     
+    # Step A: Local TFLite Model
     resized_img = pil_image.resize((160, 160))
     img_array = np.expand_dims(np.array(resized_img, dtype=np.float32), axis=0)
 
@@ -154,20 +158,32 @@ async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(..
             "weather": weather
         }
 
-    if gemini_client:
+    # Step B: Gemini Vision Fallback via Direct REST API (Zero extra package needed)
+    if GEMINI_API_KEY:
         try:
+            buffered = io.BytesIO()
+            pil_image.save(buffered, format="JPEG", quality=85)
+            img_b64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
+
+            gemini_url = f"https://googleapis.com{GEMINI_API_KEY}"
             prompt = (
                 "You are an expert agronomist from Punjab Agricultural University (PAU). "
-                "Analyze this crop/plant image. Return ONLY a valid JSON object with keys: "
+                "Analyze this crop/plant image. Return ONLY a raw JSON object with keys: "
                 "'is_plant' (boolean), 'disease' (string, e.g., 'Healthy Tomato Plant' or 'Wheat - Yellow Rust'), "
                 "'confidence' (number 85-99), and 'treatment' (short 1-sentence practical remedy in simple English/Hinglish). "
                 "If it is NOT a plant/crop, set 'is_plant' to false."
             )
-            response = gemini_client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=[pil_image, prompt]
-            )
-            clean_json = response.text.strip().removeprefix("```json").removesuffix("```").strip()
+            payload = {
+                "contents": [{
+                    "parts": [
+                        {"text": prompt},
+                        {"inline_data": {"mime_type": "image/jpeg", "data": img_b64}}
+                    ]
+                }]
+            }
+            res = requests.post(gemini_url, json=payload, timeout=15).json()
+            text_out = res["candidates"]["content"]["parts"]["text"]
+            clean_json = text_out.strip().removeprefix("```json").removesuffix("```").strip()
             ai_data = json.loads(clean_json)
 
             if not ai_data.get("is_plant", True):

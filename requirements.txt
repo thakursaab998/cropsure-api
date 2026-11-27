@@ -7,3 +7,5 @@ numpy
 pillow
 requests
 ai-edge-litert
+google-genai
+

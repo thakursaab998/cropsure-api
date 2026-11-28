@@ -195,7 +195,8 @@ async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(..
 
             host = "generativelanguage.googleapis.com"
             last_error = "Model busy"
-            for model_name in ["gemini-3.8-flash", "gemini-3.8-flash-lite"]:
+            for model_name in ["gemini-3.5-flash-lite", "gemini-3.8-flash"]:
+
                 try:
                     path = f"/v1beta/models/{model_name}:generateContent"
                     gemini_url = f"https://{host}{path}?key={GEMINI_API_KEY}"

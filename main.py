@@ -11,7 +11,7 @@ from fastapi import FastAPI, File, UploadFile, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="CROPSURE AI - Punjab Smart Farming API", version="2.2")
+app = FastAPI(title="CROPSURE AI - Punjab Smart Farming API", version="2.3")
 
 app.add_middleware(
     CORSMiddleware,
@@ -129,38 +129,38 @@ def predict_yield(data: YieldInput):
 # --- 4. HYBRID LEAF & PLANT DISEASE DETECTION (TFLite + Gemini REST API) ---
 @app.post("/detect-disease")
 async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(...)):
-    image_bytes = await file.read()
-    pil_image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-    
-    # Step A: Local TFLite Model
-    resized_img = pil_image.resize((160, 160))
-    img_array = np.expand_dims(np.array(resized_img, dtype=np.float32), axis=0)
+    try:
+        image_bytes = await file.read()
+        pil_image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+        
+        # Step A: Local TFLite Model
+        resized_img = pil_image.resize((160, 160))
+        img_array = np.expand_dims(np.array(resized_img, dtype=np.float32), axis=0)
 
-    interpreter.set_tensor(input_details[0]['index'], img_array)
-    interpreter.invoke()
-    predictions = interpreter.get_tensor(output_details[0]['index'])[0]
+        interpreter.set_tensor(input_details[0]['index'], img_array)
+        interpreter.invoke()
+        predictions = interpreter.get_tensor(output_details[0]['index'])
 
-    top_idx = int(np.argmax(predictions))
-    confidence = float(predictions[top_idx]) * 100
-    raw_label = disease_labels[top_idx].replace("___", " - ").replace("_", " ")
+        top_idx = int(np.argmax(predictions[0]))
+        confidence = float(predictions[0][top_idx]) * 100
+        raw_label = disease_labels[top_idx].replace("___", " - ").replace("_", " ")
 
-    _, _, weather = get_weather(city)
-    spray_advice = "⚠️ Abhi spray NA karein, barish ke chances hain." if "Rain" in weather else "✅ Mausam saaf hai, aap spray kar sakte hain."
+        _, _, weather = get_weather(city)
+        spray_advice = "⚠️ Abhi spray NA karein, barish ke chances hain." if "Rain" in weather else "✅ Mausam saaf hai, aap spray kar sakte hain."
 
-    if confidence >= 92.0:
-        return {
-            "status": "success",
-            "engine": "CROPSURE Edge-TFLite Model",
-            "disease": raw_label,
-            "confidence": round(confidence, 2),
-            "treatment": "Use recommended fungicide/pesticide as per Punjab Agricultural University (PAU) guidelines.",
-            "spray_advice": spray_advice,
-            "weather": weather
-        }
+        if confidence >= 92.0:
+            return {
+                "status": "success",
+                "engine": "CROPSURE Edge-TFLite Model",
+                "disease": raw_label,
+                "confidence": round(confidence, 2),
+                "treatment": "Use recommended fungicide/pesticide as per Punjab Agricultural University (PAU) guidelines.",
+                "spray_advice": spray_advice,
+                "weather": weather
+            }
 
-    # Step B: Gemini Vision Fallback via Direct REST API
-    if GEMINI_API_KEY:
-        try:
+        # Step B: Gemini Vision Fallback via Direct REST API
+        if GEMINI_API_KEY:
             buffered = io.BytesIO()
             pil_image.save(buffered, format="JPEG", quality=85)
             img_b64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
@@ -182,28 +182,30 @@ async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(..
                 }]
             }
             res = requests.post(gemini_url, json=payload, timeout=15).json()
-            text_out = res["candidates"][0]["content"]["parts"][0]["text"]
-            clean_json = text_out.strip().removeprefix("```json").removesuffix("```").strip()
-            ai_data = json.loads(clean_json)
+            if "candidates" in res:
+                text_out = res["candidates"][0]["content"]["parts"][0]["text"]
+                clean_json = text_out.strip().removeprefix("```json").removesuffix("```").strip()
+                ai_data = json.loads(clean_json)
 
-            if not ai_data.get("is_plant", True):
-                return {"status": "uncertain", "message": "Yeh fasal ya paudhe ki photo nahi lag rahi. Kripya paudhe ki saaf photo upload karein.", "confidence": 0}
+                if not ai_data.get("is_plant", True):
+                    return {"status": "uncertain", "message": "Yeh fasal ya paudhe ki photo nahi lag rahi. Kripya paudhe ki saaf photo upload karein.", "confidence": 0}
 
-            return {
-                "status": "success",
-                "engine": "CROPSURE Hybrid Vision AI",
-                "disease": ai_data.get("disease", raw_label),
-                "confidence": ai_data.get("confidence", 94.0),
-                "treatment": ai_data.get("treatment", "Consult local agriculture officer."),
-                "spray_advice": spray_advice,
-                "weather": weather
-            }
-        except Exception as e:
-            return {"status": "uncertain", "message": f"Debug: {str(e)} | Raw: {res}", "confidence": round(confidence, 2)}
+                return {
+                    "status": "success",
+                    "engine": "CROPSURE Hybrid Vision AI",
+                    "disease": ai_data.get("disease", raw_label),
+                    "confidence": ai_data.get("confidence", 94.0),
+                    "treatment": ai_data.get("treatment", "Consult local agriculture officer."),
+                    "spray_advice": spray_advice,
+                    "weather": weather
+                }
+            else:
+                return {"status": "uncertain", "message": f"Gemini API Info: {res.get('error', {}).get('message', 'Check API key')}", "confidence": round(confidence, 2)}
 
-
-    return {
-        "status": "uncertain",
-        "message": "Patte ki photo saaf nahi hai. Kripya ek patte ki kareeb se saaf photo lein.",
-        "confidence": round(confidence, 2)
-    }
+        return {
+            "status": "uncertain",
+            "message": "Patte ki photo saaf nahi hai. Kripya ek patte ki kareeb se saaf photo lein.",
+            "confidence": round(confidence, 2)
+        }
+    except Exception as e:
+        return {"status": "uncertain", "message": f"Scan error: {str(e)}", "confidence": 0}

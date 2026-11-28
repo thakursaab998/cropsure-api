@@ -172,7 +172,7 @@ async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(..
             pil_image.save(buffered, format="JPEG", quality=85)
             img_b64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
             host = "generativelanguage.googleapis.com"
-            path = "/v1beta/models/gemini-2.5-flash:generateContent"
+            path = "/v1beta/models/gemini-3.8-flash:generateContent"
             gemini_url = f"https://{host}{path}?key={GEMINI_API_KEY}"
             prompt = (
                 "You are an expert agronomist from Punjab Agricultural University (PAU). "

@@ -11,7 +11,7 @@ from fastapi import FastAPI, File, UploadFile, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="CROPSURE AI - Punjab Smart Farming API", version="2.7")
+app = FastAPI(title="CROPSURE AI - Punjab Smart Farming API", version="2.8")
 
 app.add_middleware(
     CORSMiddleware,
@@ -130,7 +130,7 @@ def predict_yield(data: YieldInput):
         "unit": "tonnes"
     }
 
-# --- 4. HYBRID LEAF & PLANT DISEASE DETECTION (Edge-TFLite + Primary Vision Verification) ---
+# --- 4. HYBRID LEAF & PLANT DISEASE DETECTION (Edge-TFLite + Safe Vision Guardrail) ---
 @app.post("/detect-disease")
 async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(...)):
     try:
@@ -199,7 +199,7 @@ async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(..
                             if not ai_data.get("is_plant", True):
                                 return {"status": "uncertain", "message": "Yeh fasal ya paudhe ki photo nahi lag rahi. Kripya paudhe ki saaf photo upload karein.", "confidence": 0}
 
-                             return {
+                            return {
                                 "status": "success",
                                 "engine": "CROPSURE Hybrid Vision + Edge-TFLite",
                                 "disease": ai_data.get("disease", raw_label),
@@ -216,6 +216,5 @@ async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(..
             "message": "AI server par abhi zyada traffic hai. Kripya 10 second ruk kar dubara scan karein.",
             "confidence": round(tflite_conf, 2)
         }
-
     except Exception as e:
         return {"status": "uncertain", "message": f"Scan error: {str(e)}", "confidence": 0}

@@ -11,7 +11,7 @@ from fastapi import FastAPI, File, UploadFile, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="CROPSURE AI - Punjab Smart Farming API", version="2.6")
+app = FastAPI(title="CROPSURE AI - Punjab Smart Farming API", version="2.7")
 
 app.add_middleware(
     CORSMiddleware,
@@ -130,14 +130,14 @@ def predict_yield(data: YieldInput):
         "unit": "tonnes"
     }
 
-# --- 4. HYBRID LEAF & PLANT DISEASE DETECTION (TFLite + Fast Gemini Fallback) ---
+# --- 4. HYBRID LEAF & PLANT DISEASE DETECTION (Edge-TFLite + Primary Vision Verification) ---
 @app.post("/detect-disease")
 async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(...)):
     try:
         image_bytes = await file.read()
         pil_image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
         
-        # Step A: Run Local TFLite Model (Fast Edge Screening)
+        # Step A: Local Edge-TFLite Model Screening
         resized_img = pil_image.resize((160, 160))
         img_array = np.expand_dims(np.array(resized_img, dtype=np.float32), axis=0)
 
@@ -155,7 +155,7 @@ async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(..
         _, _, weather = get_weather(city)
         spray_advice = "⚠️ Abhi spray NA karein, barish ke chances hain." if "Rain" in weather else "✅ Mausam saaf hai, aap spray kar sakte hain."
 
-        # Step B: Primary Hybrid Vision Verification (Prevents Wheat -> Strawberry false positives)
+        # Step B: Hybrid Vision Verification (Prevents Wheat/Rice -> Strawberry false positives)
         if GEMINI_API_KEY:
             vision_img = pil_image.copy()
             vision_img.thumbnail((512, 512))
@@ -211,7 +211,6 @@ async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(..
                 except Exception:
                     continue
 
-        # Fallback to TFLite only if Vision API is offline
         return {
             "status": "success",
             "engine": "CROPSURE Edge-TFLite Model",
@@ -223,4 +222,3 @@ async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(..
         }
     except Exception as e:
         return {"status": "uncertain", "message": f"Scan error: {str(e)}", "confidence": 0}
-

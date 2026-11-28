@@ -11,7 +11,7 @@ from fastapi import FastAPI, File, UploadFile, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="CROPSURE AI - Punjab Smart Farming API", version="2.5")
+app = FastAPI(title="CROPSURE AI - Punjab Smart Farming API", version="2.6")
 
 app.add_middleware(
     CORSMiddleware,
@@ -130,7 +130,7 @@ def predict_yield(data: YieldInput):
         "unit": "tonnes"
     }
 
-# --- 4. HYBRID LEAF & PLANT DISEASE DETECTION (TFLite + Gemini REST API) ---
+# --- 4. HYBRID LEAF & PLANT DISEASE DETECTION (TFLite + Fast Gemini Fallback) ---
 @app.post("/detect-disease")
 async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(...)):
     try:
@@ -166,14 +166,14 @@ async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(..
                 "weather": weather
             }
 
-        # Step B: Gemini Vision Fallback via Direct REST API
+        # Step B: Gemini Vision Fallback (Fast 512px + Auto-Retry + 35s Timeout)
         if GEMINI_API_KEY:
+            vision_img = pil_image.copy()
+            vision_img.thumbnail((512, 512))
             buffered = io.BytesIO()
-            pil_image.save(buffered, format="JPEG", quality=85)
+            vision_img.save(buffered, format="JPEG", quality=80)
             img_b64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
-            host = "generativelanguage.googleapis.com"
-            path = "/v1beta/models/gemini-3.8-flash:generateContent"
-            gemini_url = f"https://{host}{path}?key={GEMINI_API_KEY}"
+
             prompt = (
                 "You are an expert agronomist from Punjab Agricultural University (PAU). "
                 "Analyze this crop/plant image. Return a JSON object with keys: "
@@ -192,30 +192,39 @@ async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(..
                     "responseMimeType": "application/json"
                 }
             }
-            raw_res = requests.post(gemini_url, json=payload, timeout=15)
-            if raw_res.status_code != 200:
-                return {"status": "uncertain", "message": f"Gemini HTTP {raw_res.status_code}: {raw_res.text[:200]}", "confidence": round(confidence, 2)}
 
-            res = raw_res.json()
-            if "candidates" in res:
-                first_cand = next(iter(res["candidates"]))
-                first_part = next(iter(first_cand["content"]["parts"]))
-                ai_data = json.loads(first_part["text"])
+            host = "generativelanguage.googleapis.com"
+            last_error = "Model busy"
+            for model_name in ["gemini-3.8-flash", "gemini-3.8-flash-lite"]:
+                try:
+                    path = f"/v1beta/models/{model_name}:generateContent"
+                    gemini_url = f"https://{host}{path}?key={GEMINI_API_KEY}"
+                    raw_res = requests.post(gemini_url, json=payload, timeout=35)
+                    if raw_res.status_code == 200:
+                        res = raw_res.json()
+                        if "candidates" in res:
+                            first_cand = next(iter(res["candidates"]))
+                            first_part = next(iter(first_cand["content"]["parts"]))
+                            ai_data = json.loads(first_part["text"])
 
-                if not ai_data.get("is_plant", True):
-                    return {"status": "uncertain", "message": "Yeh fasal ya paudhe ki photo nahi lag rahi. Kripya paudhe ki saaf photo upload karein.", "confidence": 0}
+                            if not ai_data.get("is_plant", True):
+                                return {"status": "uncertain", "message": "Yeh fasal ya paudhe ki photo nahi lag rahi. Kripya paudhe ki saaf photo upload karein.", "confidence": 0}
 
-                return {
-                    "status": "success",
-                    "engine": "CROPSURE Hybrid Vision AI",
-                    "disease": ai_data.get("disease", raw_label),
-                    "confidence": ai_data.get("confidence", 94.0),
-                    "treatment": ai_data.get("treatment", "Consult local agriculture officer."),
-                    "spray_advice": spray_advice,
-                    "weather": weather
-                }
-            else:
-                return {"status": "uncertain", "message": f"Gemini Response: {str(res)[:200]}", "confidence": round(confidence, 2)}
+                            return {
+                                "status": "success",
+                                "engine": f"CROPSURE Hybrid Vision ({model_name})",
+                                "disease": ai_data.get("disease", raw_label),
+                                "confidence": ai_data.get("confidence", 94.0),
+                                "treatment": ai_data.get("treatment", "Consult local agriculture officer."),
+                                "spray_advice": spray_advice,
+                                "weather": weather
+                            }
+                    last_error = f"HTTP {raw_res.status_code}"
+                except Exception as loop_err:
+                    last_error = str(loop_err)
+                    continue
+
+            return {"status": "uncertain", "message": f"Server busy ({last_error}), kripya 5 second baad dobara try karein.", "confidence": round(confidence, 2)}
 
         return {
             "status": "uncertain",

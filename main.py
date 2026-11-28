@@ -165,7 +165,9 @@ async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(..
             pil_image.save(buffered, format="JPEG", quality=85)
             img_b64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
 
-            gemini_url = f"https://googleapis.com{GEMINI_API_KEY}"
+            base_gemini = "https://googleapis.com"
+            gemini_url = f"{base_gemini}?key={GEMINI_API_KEY}"
+
             prompt = (
                 "You are an expert agronomist from Punjab Agricultural University (PAU). "
                 "Analyze this crop/plant image. Return ONLY a raw JSON object with keys: "

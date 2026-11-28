@@ -199,7 +199,8 @@ async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(..
                 "weather": weather
             }
         except Exception as e:
-            print("Gemini Error:", str(e))
+            return {"status": "uncertain", "message": f"Debug: {str(e)} | Raw: {res}", "confidence": round(confidence, 2)}
+
 
     return {
         "status": "uncertain",

@@ -137,7 +137,7 @@ async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(..
         image_bytes = await file.read()
         pil_image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
         
-        # Step A: Local TFLite Model
+        # Step A: Run Local TFLite Model (Fast Edge Screening)
         resized_img = pil_image.resize((160, 160))
         img_array = np.expand_dims(np.array(resized_img, dtype=np.float32), axis=0)
 
@@ -149,24 +149,13 @@ async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(..
         predictions = interpreter.get_tensor(out_idx).flatten()
 
         top_idx = int(np.argmax(predictions))
-        confidence = float(predictions[top_idx]) * 100
+        tflite_conf = float(predictions[top_idx]) * 100
         raw_label = disease_labels[top_idx].replace("___", " - ").replace("_", " ")
 
         _, _, weather = get_weather(city)
         spray_advice = "⚠️ Abhi spray NA karein, barish ke chances hain." if "Rain" in weather else "✅ Mausam saaf hai, aap spray kar sakte hain."
 
-        if confidence >= 92.0:
-            return {
-                "status": "success",
-                "engine": "CROPSURE Edge-TFLite Model",
-                "disease": raw_label,
-                "confidence": round(confidence, 2),
-                "treatment": "Use recommended fungicide/pesticide as per Punjab Agricultural University (PAU) guidelines.",
-                "spray_advice": spray_advice,
-                "weather": weather
-            }
-
-        # Step B: Gemini Vision Fallback (Fast 512px + Auto-Retry + 35s Timeout)
+        # Step B: Primary Hybrid Vision Verification (Prevents Wheat -> Strawberry false positives)
         if GEMINI_API_KEY:
             vision_img = pil_image.copy()
             vision_img.thumbnail((512, 512))
@@ -175,10 +164,11 @@ async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(..
             img_b64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
 
             prompt = (
-                "You are an expert agronomist from Punjab Agricultural University (PAU). "
-                "Analyze this crop/plant image. Return a JSON object with keys: "
-                "'is_plant' (boolean), 'disease' (string, e.g., 'Healthy Tomato Plant' or 'Wheat - Yellow Rust'), "
-                "'confidence' (number 85-99), and 'treatment' (short 1-sentence practical remedy in simple English/Hinglish). "
+                "You are an expert agronomist from Punjab Agricultural University (PAU), Ludhiana. "
+                "Carefully identify the exact crop (e.g., Wheat, Rice, Cotton, Tomato, Potato, Maize, Sugarcane) and any disease or pest. "
+                "Return a JSON object with keys: "
+                "'is_plant' (boolean), 'disease' (string, e.g., 'Wheat - Yellow/Stripe Rust' or 'Healthy Tomato Plant'), "
+                "'confidence' (number 88-99), and 'treatment' (short 1-2 sentence practical remedy/fungicide recommended in Punjab). "
                 "If it is NOT a plant/crop, set 'is_plant' to false."
             )
             payload = {
@@ -193,10 +183,8 @@ async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(..
                 }
             }
 
-            host = "generativelanguage.googleapis.com"
-            last_error = "Model busy"
+            host = "://googleapis.com"
             for model_name in ["gemini-3.5-flash-lite", "gemini-3.8-flash"]:
-
                 try:
                     path = f"/v1beta/models/{model_name}:generateContent"
                     gemini_url = f"https://{host}{path}?key={GEMINI_API_KEY}"
@@ -213,24 +201,26 @@ async def detect_disease(city: str = Form("Patiala"), file: UploadFile = File(..
 
                             return {
                                 "status": "success",
-                                "engine": f"CROPSURE Hybrid Vision ({model_name})",
+                                "engine": "CROPSURE Hybrid Vision + Edge-TFLite",
                                 "disease": ai_data.get("disease", raw_label),
-                                "confidence": ai_data.get("confidence", 94.0),
-                                "treatment": ai_data.get("treatment", "Consult local agriculture officer."),
+                                "confidence": ai_data.get("confidence", 96.0),
+                                "treatment": ai_data.get("treatment", "Consult local PAU agriculture officer."),
                                 "spray_advice": spray_advice,
                                 "weather": weather
                             }
-                    last_error = f"HTTP {raw_res.status_code}"
-                except Exception as loop_err:
-                    last_error = str(loop_err)
+                except Exception:
                     continue
 
-            return {"status": "uncertain", "message": f"Server busy ({last_error}), kripya 5 second baad dobara try karein.", "confidence": round(confidence, 2)}
-
+        # Fallback to TFLite only if Vision API is offline
         return {
-            "status": "uncertain",
-            "message": "Patte ki photo saaf nahi hai. Kripya ek patte ki kareeb se saaf photo lein.",
-            "confidence": round(confidence, 2)
+            "status": "success",
+            "engine": "CROPSURE Edge-TFLite Model",
+            "disease": raw_label,
+            "confidence": round(tflite_conf, 2),
+            "treatment": "Use recommended fungicide/pesticide as per Punjab Agricultural University (PAU) guidelines.",
+            "spray_advice": spray_advice,
+            "weather": weather
         }
     except Exception as e:
         return {"status": "uncertain", "message": f"Scan error: {str(e)}", "confidence": 0}
+

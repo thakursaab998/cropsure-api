@@ -13,7 +13,7 @@ from fastapi import FastAPI, File, UploadFile, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="CROPSURE AI - Punjab Smart Farming API", version="2.9")
+app = FastAPI(title="CROPSURE AI - Punjab Smart Farming API", version="3.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -23,7 +23,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# --- BUILT-IN IP RATE LIMITER (Zero Extra Library Needed) ---
+# --- BUILT-IN IP RATE LIMITER ---
 rate_buckets: dict[str, list[float]] = defaultdict(list)
 
 def check_rate_limit(request: Request, bucket_name: str, max_requests: int, window_seconds: int = 60):
@@ -59,6 +59,7 @@ with open("disease_labels.json", "r") as f:
     disease_labels = json.load(f)
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 WEATHER_API_KEY = os.getenv("WEATHER_API_KEY", "").strip()
 
 def get_weather(city: str):
@@ -76,7 +77,8 @@ def home():
     return {
         "status": "CROPSURE AI Punjab Live & Running!",
         "models_loaded": 4,
-        "hybrid_vision_active": bool(GEMINI_API_KEY),
+        "hybrid_vision_active": bool(GEMINI_API_KEY or GROQ_API_KEY),
+        "groq_backup_active": bool(GROQ_API_KEY),
         "rate_limiter_active": True
     }
 
@@ -164,15 +166,15 @@ def predict_yield(data: YieldInput, request: Request):
         "unit": "tonnes"
     }
 
-# --- 4. HYBRID LEAF & PLANT DISEASE DETECTION (Rate-Limited: 6 scans / min) ---
+# --- 4. 3-LAYER HYBRID DISEASE DETECTION (Edge-TFLite + Gemini + Groq Vision) ---
 @app.post("/detect-disease")
 async def detect_disease(request: Request, city: str = Form("Patiala"), file: UploadFile = File(...)):
-    check_rate_limit(request, "disease_scan", max_requests=6, window_seconds=60)
+    check_rate_limit(request, "disease_scan", max_requests=10, window_seconds=60)
     try:
         image_bytes = await file.read()
         pil_image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
         
-        # Step A: Local Edge-TFLite Model Screening
+        # Layer 1: Local Edge-TFLite Model Screening
         resized_img = pil_image.resize((160, 160))
         img_array = np.expand_dims(np.array(resized_img, dtype=np.float32), axis=0)
 
@@ -190,22 +192,24 @@ async def detect_disease(request: Request, city: str = Form("Patiala"), file: Up
         _, _, weather = get_weather(city)
         spray_advice = "⚠️ Abhi spray NA karein, barish ke chances hain." if "Rain" in weather else "✅ Mausam saaf hai, aap spray kar sakte hain."
 
-        # Step B: Hybrid Vision Verification
-        if GEMINI_API_KEY:
-            vision_img = pil_image.copy()
-            vision_img.thumbnail((512, 512))
-            buffered = io.BytesIO()
-            vision_img.save(buffered, format="JPEG", quality=80)
-            img_b64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
+        # Prepare compressed 512px image for Vision AI
+        vision_img = pil_image.copy()
+        vision_img.thumbnail((512, 512))
+        buffered = io.BytesIO()
+        vision_img.save(buffered, format="JPEG", quality=80)
+        img_b64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
 
-            prompt = (
-                "You are an expert agronomist from Punjab Agricultural University (PAU), Ludhiana. "
-                "Carefully identify the exact crop (e.g., Wheat, Rice, Cotton, Tomato, Potato, Maize, Sugarcane) and any disease or pest. "
-                "Return a JSON object with keys: "
-                "'is_plant' (boolean), 'disease' (string, e.g., 'Wheat - Yellow/Stripe Rust' or 'Healthy Tomato Plant'), "
-                "'confidence' (number 88-99), and 'treatment' (short 1-2 sentence practical remedy/fungicide recommended in Punjab). "
-                "If it is NOT a plant/crop, set 'is_plant' to false."
-            )
+        prompt = (
+            "You are an expert agronomist from Punjab Agricultural University (PAU), Ludhiana. "
+            "Carefully identify the exact crop (e.g., Wheat, Rice, Cotton, Tomato, Potato, Maize, Sugarcane) and any disease or pest. "
+            "Return ONLY a JSON object with keys: "
+            "'is_plant' (boolean), 'disease' (string, e.g., 'Wheat - Yellow/Stripe Rust' or 'Healthy Tomato Plant'), "
+            "'confidence' (number 88-99), and 'treatment' (short 1-2 sentence practical remedy/fungicide recommended in Punjab). "
+            "If it is NOT a plant/crop, set 'is_plant' to false."
+        )
+
+        # Layer 2: Google Gemini Vision
+        if GEMINI_API_KEY:
             payload = {
                 "contents": [{
                     "parts": [
@@ -213,17 +217,14 @@ async def detect_disease(request: Request, city: str = Form("Patiala"), file: Up
                         {"inline_data": {"mime_type": "image/jpeg", "data": img_b64}}
                     ]
                 }],
-                "generationConfig": {
-                    "responseMimeType": "application/json"
-                }
+                "generationConfig": {"responseMimeType": "application/json"}
             }
-
             host = "://googleapis.com"
             for model_name in ["gemini-3.5-flash-lite", "gemini-3.8-flash"]:
                 try:
                     path = f"/v1beta/models/{model_name}:generateContent"
                     gemini_url = f"https://{host}{path}?key={GEMINI_API_KEY}"
-                    raw_res = requests.post(gemini_url, json=payload, timeout=35)
+                    raw_res = requests.post(gemini_url, json=payload, timeout=20)
                     if raw_res.status_code == 200:
                         res = raw_res.json()
                         if "candidates" in res:
@@ -237,7 +238,7 @@ async def detect_disease(request: Request, city: str = Form("Patiala"), file: Up
                             return {
                                 "status": "success",
                                 "engine": "CROPSURE Hybrid Vision + Edge-TFLite",
-                                "disease": ai_data.get("disease", raw_label),
+                                                                "disease": ai_data.get("disease", raw_label),
                                 "confidence": ai_data.get("confidence", 96.0),
                                 "treatment": ai_data.get("treatment", "Consult local PAU agriculture officer."),
                                 "spray_advice": spray_advice,
@@ -246,6 +247,53 @@ async def detect_disease(request: Request, city: str = Form("Patiala"), file: Up
                 except Exception:
                     continue
 
+        # Layer 3: Ultra-Fast Groq Llama-4 Vision Backup
+        if GROQ_API_KEY:
+            try:
+                groq_host = "api.groq.com"
+                groq_path = "/openai/v1/chat/completions"
+                groq_url = f"https://{groq_host}{groq_path}"
+                headers = {
+                    "Authorization": f"Bearer {GROQ_API_KEY}",
+                    "Content-Type": "application/json"
+                }
+                groq_payload = {
+                    "model": "meta-llama/llama-4-scout-17b-16e-instruct",
+                    "messages": [{
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt},
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}
+                        ]
+                    }],
+                    "response_format": {"type": "json_object"},
+                    "temperature": 0.2
+                }
+                g_res = requests.post(groq_url, headers=headers, json=groq_payload, timeout=25)
+                if g_res.status_code == 200:
+                    g_json = g_res.json()
+                    content = next(iter(g_json["choices"]))["message"]["content"]
+                    ai_data = json.loads(content)
+
+                    if not ai_data.get("is_plant", True):
+                        return {
+                            "status": "uncertain",
+                            "message": "Yeh fasal ya paudhe ki photo nahi lag rahi. Kripya paudhe ki saaf photo upload karein.",
+                            "confidence": 0
+                        }
+
+                    return {
+                        "status": "success",
+                        "engine": "CROPSURE Hybrid Vision (Groq + TFLite)",
+                        "disease": ai_data.get("disease", raw_label),
+                        "confidence": ai_data.get("confidence", 95.0),
+                        "treatment": ai_data.get("treatment", "Consult local PAU agriculture officer."),
+                        "spray_advice": spray_advice,
+                        "weather": weather
+                    }
+            except Exception:
+                pass
+
         return {
             "status": "uncertain",
             "message": "AI server par abhi zyada traffic hai. Kripya 10 second ruk kar dubara scan karein.",
@@ -253,4 +301,3 @@ async def detect_disease(request: Request, city: str = Form("Patiala"), file: Up
         }
     except Exception as e:
         return {"status": "uncertain", "message": f"Scan error: {str(e)}", "confidence": 0}
-

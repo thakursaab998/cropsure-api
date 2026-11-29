@@ -234,8 +234,10 @@ async def detect_disease(request: Request, city: str = Form("Patiala"), file: Up
                             if not ai_data.get("is_plant", True):
                                 return {"status": "uncertain", "message": "Yeh fasal ya paudhe ki photo nahi lag rahi. Kripya paudhe ki saaf photo upload karein.", "confidence": 0}
 
-                            return {
-                                "status": "success",
-                                "engine": "CROPSURE Hybrid Vision + Edge-TFLite",
-                                "disease": ai_data.get("disease", raw_label),
-                                "confidence": ai_data.get("confidence", 96.0),
+                                  return {
+                                            "status": "uncertain",
+                                            "message": "AI server par abhi zyada traffic hai. Kripya 10 second ruk kar dubara scan karein.",
+                                            "confidence": round(tflite_conf, 2)
+                                        }
+                                    except Exception as e:
+                                        return {"status": "uncertain", "message": f"Scan error: {str(e)}", "confidence": 0}

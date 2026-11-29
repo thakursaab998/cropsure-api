@@ -27,7 +27,8 @@ app.add_middleware(
 rate_buckets: dict[str, list[float]] = defaultdict(list)
 
 def check_rate_limit(request: Request, bucket_name: str, max_requests: int, window_seconds: int = 60):
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
+    raw_ip = request.headers.get("x-forwarded-for") or (request.client.host if request.client else "unknown")
+    client_ip = next(iter(raw_ip.split(","))).strip()
     key = f"{bucket_name}:{client_ip}"
     now = time.time()
     rate_buckets[key] = [t for t in rate_buckets[key] if now - t < window_seconds]

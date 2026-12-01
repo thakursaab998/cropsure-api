@@ -165,14 +165,29 @@ def recommend_fertilizer(data: FertilizerInput, request: Request):
     crop_enc = next(iter(le_crop.transform([mapped_crop])))
 
     pred_idx = next(iter(fert_model.predict([[data.temperature, data.humidity, data.moisture, soil_enc, crop_enc, data.nitrogen, data.potassium, data.phosphorous]])))
-    fert_name = str(next(iter(le_fert.inverse_transform([pred_idx]))))
+    base_fert = str(next(iter(le_fert.inverse_transform([pred_idx]))))
 
-    if data.nitrogen < 35:
-        fert_name = f"Urea (45 kg/acre) + {fert_name}"
-    elif data.phosphorous < 25:
-        fert_name = f"DAP (50 kg/acre) + {fert_name}"
+    # Punjab Agricultural University (PAU) Soil Nutrient Calibration
+    if data.nitrogen >= 85 and data.phosphorous >= 55 and data.potassium >= 55:
+        fert_name = "Maintenance Urea + Zinc"
+        advice = f"Soil NPK is already high for {data.crop_type} in {data.soil_type} soil. Apply only a light split dose of Urea (25 kg/acre) + Zinc Sulphate (10 kg/acre) as per PAU guidelines."
+    elif data.nitrogen < 35 and data.phosphorous < 25:
+        fert_name = f"DAP + Urea ({base_fert})"
+        advice = f"Low N & P detected. Apply 50 kg DAP/acre at sowing followed by 45 kg Urea/acre in two split doses before irrigation for {data.crop_type}."
+    elif data.nitrogen < 45:
+        fert_name = f"Urea + {base_fert}"
+        advice = f"Nitrogen boost required. Apply 45 kg Urea/acre along with {base_fert} during active vegetative growth."
+    elif data.phosphorous < 30:
+        fert_name = f"DAP + {base_fert}"
+        advice = f"Phosphorus deficiency detected. Drill 40–50 kg DAP/acre near the root zone at sowing time."
+    else:
+        fert_name = f"Balanced {base_fert} + Urea"
+        advice = f"Optimal soil profile for {data.crop_type}. Apply {base_fert} at basal stage and split Urea (35–40 kg/acre) with first irrigation."
 
-    return {"recommended_fertilizer": fert_name}
+    return {
+        "recommended_fertilizer": fert_name,
+        "advice": advice
+    }
 
 # --- 3. PUNJAB CROP YIELD PREDICTION ---
 class YieldInput(BaseModel):
@@ -198,27 +213,29 @@ def predict_yield(data: YieldInput, request: Request):
     try:
         cat_enc = next(iter(yield_encoder.transform([[crop_clean, season_padded, "Punjab"]])))
         pred_val = float(next(iter(yield_model.predict([list(cat_enc) + [data.area, data.rainfall, data.fertilizer, data.pesticide]]))))
+        if pred_val <= 0.1 or pred_val > 120:
+            raise ValueError("Outlier yield")
     except Exception:
         punjab_benchmarks = {
             "Wheat": 5.05, "Rice": 4.35, "Maize": 3.85, "Cotton(lint)": 0.75,
             "Sugarcane": 81.5, "Potato": 26.2, "Barley": 3.75, "Rapeseed &Mustard": 1.55
         }
         base_yield = punjab_benchmarks.get(crop_clean, 4.2)
-        input_factor = 1.08 if data.fertilizer >= 1000 else (0.92 if data.fertilizer <= 200 else 1.0)
+        fert_per_ha = data.fertilizer / max(0.1, data.area)
+        input_factor = 1.08 if fert_per_ha >= 200 else (0.92 if fert_per_ha <= 60 else 1.0)
         pred_val = base_yield * input_factor
 
-        pred_val = max(0.4, pred_val)
-        total_val = round(pred_val * data.area, 2)
-        per_ha_val = round(pred_val, 2)
-        return {
-            "state": "Punjab",
-            "predicted_yield_per_hectare": per_ha_val,
-            "total_expected_production": total_val,
-            "yield_per_hectare": per_ha_val,
-            "total_production": total_val,
-            "predicted_yield": total_val,
-            "unit": "tonnes"
-        }
+    total_val = round(pred_val * data.area, 2)
+    per_ha_val = round(pred_val, 2)
+
+    return {
+        "state": "Punjab",
+        "predicted_production": total_val,
+        "predicted_yield": total_val,
+        "total_expected_production": total_val,
+        "predicted_yield_per_hectare": per_ha_val,
+        "unit": "tonnes"
+    }
 
 
 # --- 4. 3-LAYER HYBRID DISEASE DETECTION (Edge-TFLite + Gemini + Groq Vision) ---

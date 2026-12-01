@@ -208,7 +208,8 @@ async def detect_disease(request: Request, city: str = Form("Patiala"), file: Up
             "If it is NOT a plant/crop, set 'is_plant' to false."
         )
 
-        # Layer 2: Google Gemini Vision
+                # Layer 2: Google Gemini Vision
+        last_err = ""
         if GEMINI_API_KEY:
             payload = {
                 "contents": [{
@@ -220,7 +221,7 @@ async def detect_disease(request: Request, city: str = Form("Patiala"), file: Up
                 "generationConfig": {"responseMimeType": "application/json"}
             }
             host = "://googleapis.com"
-            for model_name in ["gemini-3.5-flash-lite", "gemini-3.8-flash"]:
+            for model_name in ["gemini-3.5-flash-lite", "gemini-3.6-flash"]:
                 try:
                     path = f"/v1beta/models/{model_name}:generateContent"
                     gemini_url = f"https://{host}{path}?key={GEMINI_API_KEY}"
@@ -238,65 +239,68 @@ async def detect_disease(request: Request, city: str = Form("Patiala"), file: Up
                             return {
                                 "status": "success",
                                 "engine": "CROPSURE Hybrid Vision + Edge-TFLite",
-                                                                "disease": ai_data.get("disease", raw_label),
+                                "disease": ai_data.get("disease", raw_label),
                                 "confidence": ai_data.get("confidence", 96.0),
                                 "treatment": ai_data.get("treatment", "Consult local PAU agriculture officer."),
                                 "spray_advice": spray_advice,
                                 "weather": weather
                             }
-                except Exception:
+                    else:
+                        last_err = f"Gemini {raw_res.status_code}"
+                except Exception as ge:
+                    last_err = str(ge)
                     continue
 
-        # Layer 3: Ultra-Fast Groq Llama-4 Vision Backup
+        # Layer 3: Ultra-Fast Groq Vision Backup (Qwen3 Multimodal)
         if GROQ_API_KEY:
-            try:
-                groq_host = "api.groq.com"
-                groq_path = "/openai/v1/chat/completions"
-                groq_url = f"https://{groq_host}{groq_path}"
-                headers = {
-                    "Authorization": f"Bearer {GROQ_API_KEY}",
-                    "Content-Type": "application/json"
-                }
-                groq_payload = {
-                    "model": "meta-llama/llama-4-scout-17b-16e-instruct",
-                    "messages": [{
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}
-                        ]
-                    }],
-                    "response_format": {"type": "json_object"},
-                    "temperature": 0.2
-                }
-                g_res = requests.post(groq_url, headers=headers, json=groq_payload, timeout=25)
-                if g_res.status_code == 200:
-                    g_json = g_res.json()
-                    content = next(iter(g_json["choices"]))["message"]["content"]
-                    ai_data = json.loads(content)
-
-                    if not ai_data.get("is_plant", True):
-                        return {
-                            "status": "uncertain",
-                            "message": "Yeh fasal ya paudhe ki photo nahi lag rahi. Kripya paudhe ki saaf photo upload karein.",
-                            "confidence": 0
-                        }
-
-                    return {
-                        "status": "success",
-                        "engine": "CROPSURE Hybrid Vision (Groq + TFLite)",
-                        "disease": ai_data.get("disease", raw_label),
-                        "confidence": ai_data.get("confidence", 95.0),
-                        "treatment": ai_data.get("treatment", "Consult local PAU agriculture officer."),
-                        "spray_advice": spray_advice,
-                        "weather": weather
+            groq_host = "api.groq.com"
+            groq_path = "/openai/v1/chat/completions"
+            groq_url = f"https://{groq_host}{groq_path}"
+            headers = {
+                "Authorization": f"Bearer {GROQ_API_KEY}",
+                "Content-Type": "application/json"
+            }
+            for groq_model in ["qwen/qwen3.8-27b", "qwen/qwen3.6-27b"]:
+                try:
+                    groq_payload = {
+                        "model": groq_model,
+                        "messages": [{
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": prompt},
+                                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}
+                            ]
+                        }],
+                        "response_format": {"type": "json_object"},
+                        "temperature": 0.2
                     }
-            except Exception:
-                pass
+                    g_res = requests.post(groq_url, headers=headers, json=groq_payload, timeout=25)
+                    if g_res.status_code == 200:
+                        g_json = g_res.json()
+                        content = next(iter(g_json["choices"]))["message"]["content"]
+                        ai_data = json.loads(content)
+
+                        if not ai_data.get("is_plant", True):
+                            return {"status": "uncertain", "message": "Yeh fasal ya paudhe ki photo nahi lag rahi. Kripya paudhe ki saaf photo upload karein.", "confidence": 0}
+
+                        return {
+                            "status": "success",
+                            "engine": "CROPSURE Hybrid Vision (Groq + TFLite)",
+                            "disease": ai_data.get("disease", raw_label),
+                            "confidence": ai_data.get("confidence", 95.0),
+                            "treatment": ai_data.get("treatment", "Consult local PAU agriculture officer."),
+                            "spray_advice": spray_advice,
+                            "weather": weather
+                        }
+                    else:
+                        last_err = f"Groq {g_res.status_code}: {g_res.text[:80]}"
+                except Exception as gxe:
+                    last_err = str(gxe)
+                    continue
 
         return {
             "status": "uncertain",
-            "message": "AI server par abhi zyada traffic hai. Kripya 10 second ruk kar dubara scan karein.",
+            "message": f"AI server abhi busy hai ({last_err}). Kripya 10 second ruk kar dubara scan karein.",
             "confidence": round(tflite_conf, 2)
         }
     except Exception as e:

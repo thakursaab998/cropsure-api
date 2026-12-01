@@ -207,13 +207,19 @@ def predict_yield(data: YieldInput, request: Request):
         input_factor = 1.08 if data.fertilizer >= 1000 else (0.92 if data.fertilizer <= 200 else 1.0)
         pred_val = base_yield * input_factor
 
-    pred_val = max(0.4, pred_val)
-    return {
-        "state": "Punjab",
-        "predicted_yield_per_hectare": round(pred_val, 2),
-        "total_expected_production": round(pred_val * data.area, 2),
-        "unit": "tonnes"
-    }
+        pred_val = max(0.4, pred_val)
+        total_val = round(pred_val * data.area, 2)
+        per_ha_val = round(pred_val, 2)
+        return {
+            "state": "Punjab",
+            "predicted_yield_per_hectare": per_ha_val,
+            "total_expected_production": total_val,
+            "yield_per_hectare": per_ha_val,
+            "total_production": total_val,
+            "predicted_yield": total_val,
+            "unit": "tonnes"
+        }
+
 
 # --- 4. 3-LAYER HYBRID DISEASE DETECTION (Edge-TFLite + Gemini + Groq Vision) ---
 @app.post("/detect-disease")

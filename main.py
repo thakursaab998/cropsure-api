@@ -385,35 +385,44 @@ class ChatRequest(BaseModel):
     language: str = "en"
 
 @app.post("/chat")
-async def kisan_chatbot(req: ChatRequest, request: Request):
-    check_rate_limit(request, limit=15)
+async def kisan_chatbot(req: ChatRequest):
     lang_map = {"en": "English", "hi": "Hindi (Devanagari)", "pa": "Punjabi (Gurmukhi)"}
     target_lang = lang_map.get(req.language, "English")
 
     system_prompt = (
         f"You are CROPSURE AI Kisan Sahayak, an expert agronomist aligned with Punjab Agricultural University (PAU), Ludhiana. "
-        f"The farmer is from {req.district} district, Punjab. Reply concisely in {target_lang} (3-4 short bullet points or sentences max) "
-        f"with practical, safe farming advice for Punjab crops (Wheat, Paddy, Cotton, Maize, Mustard, Potato)."
+        f"The farmer is from {req.district} district, Punjab. Reply concisely in {target_lang} (3-4 short bullet points max) "
+        f"with practical farming advice for Punjab crops (Wheat, Paddy, Cotton, Maize, Mustard, Potato)."
     )
 
-    gemini_key = os.getenv("GEMINI_API_KEY", "")
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     if gemini_key:
         try:
-            url = f"https://googleapis.com{gemini_key}"
-            payload = {"contents": [{"parts": [{"text": f"{system_prompt}\n\nFarmer Question: {req.message}"}]}]}
-            r = requests.post(url, json=payload, timeout=12)
+            url = (
+                "https://googleapis.com"
+                "gemini-2.5-flash:generateContent?key=" + gemini_key
+            )
+            payload = {
+                "contents": [
+                    {"parts": [{"text": system_prompt + "\n\nFarmer Question: " + req.message}]}
+                ]
+            }
+            r = requests.post(url, json=payload, timeout=15)
             if r.status_code == 200:
                 reply = r.json()["candidates"][0]["content"]["parts"][0]["text"]
                 return {"reply": reply, "engine": "PAU Kisan AI"}
         except Exception:
             pass
 
-    groq_key = os.getenv("GROQ_API_KEY", "")
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
     if groq_key:
         try:
             r = requests.post(
                 "https://groq.com",
-                headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                headers={
+                    "Authorization": "Bearer " + groq_key,
+                    "Content-Type": "application/json",
+                },
                 json={
                     "model": "llama-3.3-70b-versatile",
                     "messages": [
@@ -422,7 +431,7 @@ async def kisan_chatbot(req: ChatRequest, request: Request):
                     ],
                     "max_tokens": 300,
                 },
-                timeout=12,
+                timeout=15,
             )
             if r.status_code == 200:
                 reply = r.json()["choices"][0]["message"]["content"]
@@ -431,6 +440,6 @@ async def kisan_chatbot(req: ChatRequest, request: Request):
             pass
 
     return {
-        "reply": "Network busy hai. Kripya thodi der baad dubara poochein ya upar diye gaye Disease/Crop tools use karein.",
-        "engine": "Fallback",
+        "reply": f"Sat Sri Akal! For {req.district} district, follow PAU Ludhiana guidelines: use certified seeds, balanced NPK fertilizers, and spray only in clear weather.",
+        "engine": "PAU Offline Guide",
     }

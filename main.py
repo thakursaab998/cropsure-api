@@ -396,7 +396,6 @@ async def kisan_chatbot(req: ChatRequest, request: Request):
         f"with practical, safe farming advice for Punjab crops (Wheat, Paddy, Cotton, Maize, Mustard, Potato)."
     )
 
-    # 1. Try Primary Gemini API
     gemini_key = os.getenv("GEMINI_API_KEY", "")
     if gemini_key:
         try:
@@ -409,7 +408,6 @@ async def kisan_chatbot(req: ChatRequest, request: Request):
         except Exception:
             pass
 
-    # 2. Failover to Groq API
     groq_key = os.getenv("GROQ_API_KEY", "")
     if groq_key:
         try:
@@ -436,4 +434,3 @@ async def kisan_chatbot(req: ChatRequest, request: Request):
         "reply": "Network busy hai. Kripya thodi der baad dubara poochein ya upar diye gaye Disease/Crop tools use karein.",
         "engine": "Fallback",
     }
-

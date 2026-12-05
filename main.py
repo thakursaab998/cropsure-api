@@ -379,3 +379,61 @@ async def detect_disease(request: Request, city: str = Form("Patiala"), file: Up
         }
     except Exception as e:
         return {"status": "uncertain", "message": f"Scan error: {str(e)}", "confidence": 0}
+        class ChatRequest(BaseModel):
+    message: str
+    district: str = "Patiala"
+    language: str = "en"
+
+@app.post("/chat")
+async def kisan_chatbot(req: ChatRequest, request: Request):
+    check_rate_limit(request, limit=15)
+    lang_map = {"en": "English", "hi": "Hindi (Devanagari)", "pa": "Punjabi (Gurmukhi)"}
+    target_lang = lang_map.get(req.language, "English")
+
+    system_prompt = (
+        f"You are CROPSURE AI Kisan Sahayak, an expert agronomist aligned with Punjab Agricultural University (PAU), Ludhiana. "
+        f"The farmer is from {req.district} district, Punjab. Reply concisely in {target_lang} (3-4 short bullet points or sentences max) "
+        f"with practical, safe farming advice for Punjab crops (Wheat, Paddy, Cotton, Maize, Mustard, Potato)."
+    )
+
+    # 1. Try Primary Gemini API
+    gemini_key = os.getenv("GEMINI_API_KEY", "")
+    if gemini_key:
+        try:
+            url = f"https://googleapis.com{gemini_key}"
+            payload = {"contents": [{"parts": [{"text": f"{system_prompt}\n\nFarmer Question: {req.message}"}]}]}
+            r = requests.post(url, json=payload, timeout=12)
+            if r.status_code == 200:
+                reply = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                return {"reply": reply, "engine": "PAU Kisan AI"}
+        except Exception:
+            pass
+
+    # 2. Failover to Groq API
+    groq_key = os.getenv("GROQ_API_KEY", "")
+    if groq_key:
+        try:
+            r = requests.post(
+                "https://groq.com",
+                headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                json={
+                    "model": "llama-3.3-70b-versatile",
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": req.message},
+                    ],
+                    "max_tokens": 300,
+                },
+                timeout=12,
+            )
+            if r.status_code == 200:
+                reply = r.json()["choices"][0]["message"]["content"]
+                return {"reply": reply, "engine": "PAU Kisan AI (Backup)"}
+        except Exception:
+            pass
+
+    return {
+        "reply": "Network busy hai. Kripya thodi der baad dubara poochein ya upar diye gaye Disease/Crop tools use karein.",
+        "engine": "Fallback",
+    }
+

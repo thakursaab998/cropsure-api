@@ -379,7 +379,7 @@ async def detect_disease(request: Request, city: str = Form("Patiala"), file: Up
         }
     except Exception as e:
         return {"status": "uncertain", "message": f"Scan error: {str(e)}", "confidence": 0}
-        class ChatRequest(BaseModel):
+class ChatRequest(BaseModel):
     message: str
     district: str = "Patiala"
     language: str = "en"
